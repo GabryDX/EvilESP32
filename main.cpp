@@ -1,7 +1,7 @@
 // ============================================================================
-// EvilESP32 — 全品牌BLE广播轮播器（全协议支持版）
-// 适配：AirM2M CORE ESP32C3 + Arduino ESP32 2.0.17 + BLE 2.0.0
-// 支持协议：Apple Continuity、Google Fast Pair、Samsung Easy Setup、Lovespouse、Microsoft Swift Pair
+// EvilESP32 — Multi-Brand BLE Advertisement Broadcaster (Full Protocol Support)
+// Target: AirM2M CORE ESP32C3 + Arduino ESP32 2.0.17 + BLE 2.0.0
+// Supported Protocols: Apple Continuity, Google Fast Pair, Samsung Easy Setup, Lovespouse, Microsoft Swift Pair
 // ============================================================================
 #include <Arduino.h>
 #include <BLEDevice.h>
@@ -15,205 +15,205 @@
 
 #include "devices.hpp"
 
-// GCC 编译器优化选项
-#pragma GCC optimize ("O3")           // 最高级优化，提升运行速度
-#pragma GCC optimize ("unroll-loops") // 循环展开，减少分支跳转
-#pragma GCC optimize ("omit-frame-pointer") // 省略帧指针，减少栈操作
+// GCC compiler optimization options
+#pragma GCC optimize ("O3")           // Highest optimization level to improve execution speed
+#pragma GCC optimize ("unroll-loops") // Loop unrolling to reduce branch jumps
+#pragma GCC optimize ("omit-frame-pointer") // Omit frame pointer to reduce stack operations
 
-// ==================== 日志开关配置 ====================
-// 设置为 1 开启串口日志输出，设置为 0 关闭日志以节省 Flash 和 RAM
+// ==================== Logging Configuration ====================
+// Set to 1 to enable serial log output, set to 0 to disable logging and save Flash/RAM
 #define ENABLE_LOG 1
 
-// ==================== 广播参数配置 ====================
-#define BROADCAST_DELAY_MIN_MS 100      // 设备广播间隔最小值（毫秒），确保目标设备有足够时间接收弹窗
-#define BROADCAST_DELAY_MAX_MS 200    // 设备广播间隔最大值（毫秒）
-#define ADV_MIN_INTERVAL       0x0040  // BLE广播最小间隔
-#define ADV_MAX_INTERVAL       0x0060  // BLE广播最大间隔
-#define BLE_INIT_RETRY_MAX     10      // BLE初始化最大重试次数（射频干扰时自动重试）
-#define MAX_DEVICES            1000    // 设备列表最大容量（预分配静态数组）
+// ==================== Broadcast Parameter Configuration ====================
+#define BROADCAST_DELAY_MIN_MS 100      // Minimum broadcast interval between devices (ms), ensuring target devices have enough time to receive popups
+#define BROADCAST_DELAY_MAX_MS 200    // Maximum broadcast interval between devices (ms)
+#define ADV_MIN_INTERVAL       0x0040  // BLE minimum advertising interval
+#define ADV_MAX_INTERVAL       0x0060  // BLE maximum advertising interval
+#define BLE_INIT_RETRY_MAX     10      // Maximum BLE init retries (auto-retry on RF interference)
+#define MAX_DEVICES            1000    // Maximum device list capacity (pre-allocated static array)
 
-// ==================== 最大功率配置（按芯片型号） ====================
-// 根据不同 ESP32 系列芯片设置最大发射功率，提升广播覆盖范围
+// ==================== Max TX Power Configuration (by Chip Model) ====================
+// Sets maximum TX power based on ESP32 chip series to increase broadcast coverage
 #if defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C2) || defined(CONFIG_IDF_TARGET_ESP32S3)
   #define MAX_TX_POWER_LVL ESP_PWR_LVL_P21  // ESP32C3/C2/S3: +21dBm
 #elif defined(CONFIG_IDF_TARGET_ESP32H2) || defined(CONFIG_IDF_TARGET_ESP32C6)
   #define MAX_TX_POWER_LVL ESP_PWR_LVL_P20  // ESP32H2/C6: +20dBm
 #else
-  #define MAX_TX_POWER_LVL ESP_PWR_LVL_P9   // 其他型号: +9dBm
+  #define MAX_TX_POWER_LVL ESP_PWR_LVL_P9   // Other models: +9dBm
 #endif
 
-// ==================== LED 引脚与控制宏 ====================
-#define RIGHT_LED_GPIO GPIO_NUM_12          // 右侧 LED 引脚（苹果设备指示）
-#define LEFT_LED_GPIO  GPIO_NUM_13          // 左侧 LED 引脚（安卓设备指示）
-#define LED_ENABLE     0                    // LED 功能开关（0=关闭，1=开启）
+// ==================== LED Pins & Control Macros ====================
+#define RIGHT_LED_GPIO GPIO_NUM_12          // Right LED pin (Apple device indicator)
+#define LEFT_LED_GPIO  GPIO_NUM_13          // Left LED pin (Android device indicator)
+#define LED_ENABLE     0                    // LED feature switch (0=disabled, 1=enabled)
 
-#define LED_ON(gpio)  gpio_set_level(gpio, 1)  // LED 点亮宏
-#define LED_OFF(gpio) gpio_set_level(gpio, 0)  // LED 熄灭宏
+#define LED_ON(gpio)  gpio_set_level(gpio, 1)  // LED on macro
+#define LED_OFF(gpio) gpio_set_level(gpio, 0)  // LED off macro
 
 
 
-// ==================== 设备类型枚举 ====================
-// 按类别分组：苹果→安卓→电脑→其他，用于交错轮询和LED指示
+// ==================== Device Category Enum ====================
+// Grouped by category: Apple -> Android -> PC -> Other, used for interleaved polling and LED indication
 enum DeviceCategory : uint8_t {
-  // ========== 苹果设备 (0-4) ==========
-  CATEGORY_APPLE_START = 0,             // 苹果类别起始索引
-  DEVICE_APPLE_AUDIO_SETUP = 0,         // 苹果音频设备/AirPods/AppleTV设置
-  DEVICE_APPLE_ACTION_MODAL = 1,        // 苹果动作弹窗（NFC扫描效果）
-  DEVICE_APPLE_IOS17_CRASH = 2,         // 苹果iOS17崩溃攻击
-  DEVICE_APPLE_AIRTAG = 3,              // 苹果Airtag查找弹窗
-  DEVICE_APPLE_NOT_YOUR_DEVICE = 4,     // 苹果"非你的设备"弹窗
-  CATEGORY_APPLE_END = 4,               // 苹果类别结束索引
+  // ========== Apple Devices (0-4) ==========
+  CATEGORY_APPLE_START = 0,             // Apple category start index
+  DEVICE_APPLE_AUDIO_SETUP = 0,         // Apple Audio / AirPods / AppleTV Setup
+  DEVICE_APPLE_ACTION_MODAL = 1,        // Apple Action Modal (NFC scan effect)
+  DEVICE_APPLE_IOS17_CRASH = 2,         // Apple iOS17 Crash attack
+  DEVICE_APPLE_AIRTAG = 3,              // Apple Airtag Find My popup
+  DEVICE_APPLE_NOT_YOUR_DEVICE = 4,     // Apple "Not Your Device" popup
+  CATEGORY_APPLE_END = 4,               // Apple category end index
 
-  // ========== 安卓设备 (5-10) ==========
-  CATEGORY_ANDROID_START = 5,           // 安卓类别起始索引
-  DEVICE_ANDROID_FAST_PAIR = 5,         // Google Fast Pair（快速配对）
-  DEVICE_ANDROID_FAST_PAIR_DEBUG = 6,   // Fast Pair 调试模式设备
-  DEVICE_ANDROID_FAST_PAIR_NON_PROD = 7,// Fast Pair 非生产环境设备
-  DEVICE_ANDROID_FAST_PAIR_PHONE = 8,   // Fast Pair 手机设置设备
-  DEVICE_ANDROID_SAMSUNG_BUDS = 9,      // 三星耳机 Easy Setup
-  DEVICE_ANDROID_SAMSUNG_WATCH = 10,    // 三星手表 Easy Setup
-  CATEGORY_ANDROID_END = 10,            // 安卓类别结束索引
+  // ========== Android Devices (5-10) ==========
+  CATEGORY_ANDROID_START = 5,           // Android category start index
+  DEVICE_ANDROID_FAST_PAIR = 5,         // Google Fast Pair
+  DEVICE_ANDROID_FAST_PAIR_DEBUG = 6,   // Fast Pair Debug mode devices
+  DEVICE_ANDROID_FAST_PAIR_NON_PROD = 7,// Fast Pair Non-Production devices
+  DEVICE_ANDROID_FAST_PAIR_PHONE = 8,   // Fast Pair Phone Setup devices
+  DEVICE_ANDROID_SAMSUNG_BUDS = 9,      // Samsung Buds Easy Setup
+  DEVICE_ANDROID_SAMSUNG_WATCH = 10,    // Samsung Watch Easy Setup
+  CATEGORY_ANDROID_END = 10,            // Android category end index
 
-  // ========== 电脑设备 (11) ==========
-  CATEGORY_PC_START = 11,               // 电脑类别起始索引
-  DEVICE_PC_MICROSOFT_SWIFT_PAIR = 11,  // Microsoft Swift Pair（Windows快速配对）
-  CATEGORY_PC_END = 11,                 // 电脑类别结束索引
+  // ========== PC Devices (11) ==========
+  CATEGORY_PC_START = 11,               // PC category start index
+  DEVICE_PC_MICROSOFT_SWIFT_PAIR = 11,  // Microsoft Swift Pair (Windows quick pairing)
+  CATEGORY_PC_END = 11,                 // PC category end index
 
-  // ========== 其他设备 (12-14) ==========
-  CATEGORY_OTHER_START = 12,            // 其他类别起始索引
-  DEVICE_OTHER_CUSTOM = 12,             // 用户自定义设备
-  DEVICE_OTHER_LOVESPOUSE_PLAY = 13,    // Lovespouse 播放指令
-  DEVICE_OTHER_LOVESPOUSE_STOP = 14,    // Lovespouse 停止指令
-  CATEGORY_OTHER_END = 14,              // 其他类别结束索引
+  // ========== Other Devices (12-14) ==========
+  CATEGORY_OTHER_START = 12,            // Other category start index
+  DEVICE_OTHER_CUSTOM = 12,             // Custom devices
+  DEVICE_OTHER_LOVESPOUSE_PLAY = 13,    // Lovespouse Play command
+  DEVICE_OTHER_LOVESPOUSE_STOP = 14,    // Lovespouse Stop command
+  CATEGORY_OTHER_END = 14,              // Other category end index
 
-  DEVICE_CATEGORY_COUNT = 15            // 设备类别总数
+  DEVICE_CATEGORY_COUNT = 15            // Total device category count
 };
 
-// ==================== 类别名称数组（日志输出用） ====================
+// ==================== Category Name Array (for Logging) ====================
 static const char* s_categoryNames[DEVICE_CATEGORY_COUNT] = {
-  // 苹果设备
-  "苹果-Audio/Setup",       // DEVICE_APPLE_AUDIO_SETUP
-  "苹果-动作弹窗",          // DEVICE_APPLE_ACTION_MODAL
-  "苹果-iOS17崩溃",         // DEVICE_APPLE_IOS17_CRASH
-  "苹果-Airtag",            // DEVICE_APPLE_AIRTAG
-  "苹果-非你的设备",        // DEVICE_APPLE_NOT_YOUR_DEVICE
-  // 安卓设备
-  "安卓-Fast Pair",         // DEVICE_ANDROID_FAST_PAIR
-  "安卓-调试设备",          // DEVICE_ANDROID_FAST_PAIR_DEBUG
-  "安卓-非生产设备",        // DEVICE_ANDROID_FAST_PAIR_NON_PROD
-  "安卓-手机设置",          // DEVICE_ANDROID_FAST_PAIR_PHONE
-  "安卓-三星耳机",          // DEVICE_ANDROID_SAMSUNG_BUDS
-  "安卓-三星手表",          // DEVICE_ANDROID_SAMSUNG_WATCH
-  // 电脑设备
-  "电脑-Windows",           // DEVICE_PC_MICROSOFT_SWIFT_PAIR
-  // 其他设备
-  "其他-自定义",            // DEVICE_OTHER_CUSTOM
-  "其他-Lovespouse播放",    // DEVICE_OTHER_LOVESPOUSE_PLAY
-  "其他-Lovespouse停止",    // DEVICE_OTHER_LOVESPOUSE_STOP
+  // Apple Devices
+  "Apple-Audio/Setup",       // DEVICE_APPLE_AUDIO_SETUP
+  "Apple-ActionModal",       // DEVICE_APPLE_ACTION_MODAL
+  "Apple-iOS17Crash",        // DEVICE_APPLE_IOS17_CRASH
+  "Apple-Airtag",            // DEVICE_APPLE_AIRTAG
+  "Apple-NotYourDevice",     // DEVICE_APPLE_NOT_YOUR_DEVICE
+  // Android Devices
+  "Android-FastPair",        // DEVICE_ANDROID_FAST_PAIR
+  "Android-Debug",           // DEVICE_ANDROID_FAST_PAIR_DEBUG
+  "Android-NonProd",         // DEVICE_ANDROID_FAST_PAIR_NON_PROD
+  "Android-PhoneSetup",      // DEVICE_ANDROID_FAST_PAIR_PHONE
+  "Android-SamsungBuds",     // DEVICE_ANDROID_SAMSUNG_BUDS
+  "Android-SamsungWatch",    // DEVICE_ANDROID_SAMSUNG_WATCH
+  // PC Devices
+  "PC-Windows",              // DEVICE_PC_MICROSOFT_SWIFT_PAIR
+  // Other Devices
+  "Other-Custom",            // DEVICE_OTHER_CUSTOM
+  "Other-LovespousePlay",    // DEVICE_OTHER_LOVESPOUSE_PLAY
+  "Other-LovespouseStop",    // DEVICE_OTHER_LOVESPOUSE_STOP
 };
 
-// ==================== 类别统计变量 ====================
-static int s_categoryCounts[DEVICE_CATEGORY_COUNT] = {0};    // 每个类别的设备数量
-static int s_categoryStartIdx[DEVICE_CATEGORY_COUNT] = {0};  // 每个类别在设备列表中的起始索引
+// ==================== Category Statistics Variables ====================
+static int s_categoryCounts[DEVICE_CATEGORY_COUNT] = {0};    // Number of devices per category
+static int s_categoryStartIdx[DEVICE_CATEGORY_COUNT] = {0};  // Start index of each category in the device list
 
-// ==================== 大类分组结构体 ====================
-// 将多个小类别组合成四大类，实现交错轮询（苹果→安卓→电脑→其他）
+// ==================== Category Group Struct ====================
+// Groups multiple subcategories into four major groups for interleaved polling (Apple -> Android -> PC -> Other)
 typedef struct {
-  int startCategory;  // 该大类包含的起始类别索引
-  int endCategory;    // 该大类包含的结束类别索引
-  int totalCount;     // 该大类的设备总数
-  int currentIdx;     // 当前轮询到的偏移位置
-  const char* name;   // 大类名称（日志输出用）
+  int startCategory;  // Start category index in this group
+  int endCategory;    // End category index in this group
+  int totalCount;     // Total device count in this group
+  int currentIdx;     // Current polling offset
+  const char* name;   // Group name (for log output)
 } CategoryGroup;
 
-// 四大类分组配置
+// Four major group configurations
 static CategoryGroup s_categoryGroups[] = {
-  {CATEGORY_APPLE_START, CATEGORY_APPLE_END, 0, 0, "苹果设备"},
-  {CATEGORY_ANDROID_START, CATEGORY_ANDROID_END, 0, 0, "安卓设备"},
-  {CATEGORY_PC_START, CATEGORY_PC_END, 0, 0, "电脑设备"},
-  {CATEGORY_OTHER_START, CATEGORY_OTHER_END, 0, 0, "其他设备"}
+  {CATEGORY_APPLE_START, CATEGORY_APPLE_END, 0, 0, "Apple Devices"},
+  {CATEGORY_ANDROID_START, CATEGORY_ANDROID_END, 0, 0, "Android Devices"},
+  {CATEGORY_PC_START, CATEGORY_PC_END, 0, 0, "PC Devices"},
+  {CATEGORY_OTHER_START, CATEGORY_OTHER_END, 0, 0, "Other Devices"}
 };
-static const int NUM_GROUPS = sizeof(s_categoryGroups) / sizeof(s_categoryGroups[0]);  // 大类数量（4个）
+static const int NUM_GROUPS = sizeof(s_categoryGroups) / sizeof(s_categoryGroups[0]);  // Number of groups (4)
 
-// ==================== 预计算设备映射表（O(1)查找优化） ====================
+// ==================== Precomputed Device Mapping Table (O(1) Lookup) ====================
 // groupDeviceMap[groupIdx][offset] = deviceListIndex
-// 预计算每个大类内的设备在 s_deviceList 中的索引
-// 消除 findNextDeviceInGroup 的运行时循环查找，将复杂度从 O(n) 降为 O(1)
+// Precomputes indices of devices in s_deviceList for each group
+// Eliminates runtime loop search in findNextDeviceInGroup, reducing complexity from O(n) to O(1)
 static int s_groupDeviceMap[NUM_GROUPS][MAX_DEVICES] = {{0}};
 
-// ==================== 统一设备描述符（所有协议共用） ====================
-// 使用 __attribute__((packed, aligned(4))) 优化内存布局，减少缓存行浪费
+// ==================== Unified Device Descriptor (Shared Across All Protocols) ====================
+// Uses __attribute__((packed, aligned(4))) to optimize memory layout and reduce cache line waste
 struct __attribute__((packed, aligned(4))) DeviceDesc {
-  const char* name;                      // 设备名称（日志输出用）
-  void (*filler)(BLEAdvertisementData&, const void*);  // 广播包填充函数指针
-  const void* data;                      // 设备私有数据指针（指向具体设备结构体）
-  uint8_t pduType;                       // PDU类型（0=非连接可发现广播，1=可连接广播）
-  DeviceCategory category;               // 设备类别（用于LED指示和分组）
+  const char* name;                      // Device name (for log output)
+  void (*filler)(BLEAdvertisementData&, const void*);  // Packet filler function pointer
+  const void* data;                      // Device private data pointer (points to specific device struct)
+  uint8_t pduType;                       // PDU type (0=non-connectable, 1=connectable)
+  DeviceCategory category;               // Device category (for LED indication and grouping)
 };
 
-// ==================== 全局静态变量 ====================
-static DeviceDesc s_deviceList[MAX_DEVICES] __attribute__((aligned(32)));  // 设备列表（32字节对齐优化缓存）
-static BLEAdvertising* s_advertising = nullptr;                            // BLE广播控制器指针
-static BLEServer* s_pServer = nullptr;   // 全局 BLE Server 指针
-static bool s_isInitialized = false;                                       // 系统初始化标志
-static int s_totalDevices = 0;                                             // 设备总数
-static int s_roundCount = 0;                                               // 广播轮次计数器
-static int s_globalRoundIdx = 0;                                           // 全局轮询位置（决定当前从哪个大类取设备）
-static int s_groupCurrentIdx[NUM_GROUPS] = {0};                            // 每个大类的当前轮询索引
-static int s_devicesBroadcastThisRound = 0;                                // 本轮已广播设备数
+// ==================== Global Static Variables ====================
+static DeviceDesc s_deviceList[MAX_DEVICES] __attribute__((aligned(32)));  // Device list (32-byte aligned for cache optimization)
+static BLEAdvertising* s_advertising = nullptr;                            // BLE advertising controller pointer
+static BLEServer* s_pServer = nullptr;   // Global BLE Server pointer
+static bool s_isInitialized = false;                                       // System initialization flag
+static int s_totalDevices = 0;                                             // Total number of devices
+static int s_roundCount = 0;                                               // Broadcast round counter
+static int s_globalRoundIdx = 0;                                           // Global polling position (determines which group to pick from)
+static int s_groupCurrentIdx[NUM_GROUPS] = {0};                            // Current polling index for each group
+static int s_devicesBroadcastThisRound = 0;                                // Number of devices broadcast in current round
 
-// ==================== 日志宏（根据 ENABLE_LOG 开关编译） ====================
+// ==================== Logging Macros (Compiled Based on ENABLE_LOG) ====================
 #if ENABLE_LOG == 1
-  // LOG: 带时间戳的通用日志输出
+  // LOG: General log output with timestamp
   #define LOG(fmt, ...) Serial.printf("[%lu] " fmt "\n", millis(), ##__VA_ARGS__)
-  // LOG_DEVICE: 设备广播日志，包含类别、设备名、进度
-  #define LOG_DEVICE(cat, name, idx, total) Serial.printf("[%lu] [%s] 广播设备: %s (%d/%d)\n", millis(), cat, name, idx, total)
+  // LOG_DEVICE: Device broadcast log including category, device name, and progress
+  #define LOG_DEVICE(cat, name, idx, total) Serial.printf("[%lu] [%s] Broadcasting: %s (%d/%d)\n", millis(), cat, name, idx, total)
 #else
-  // 日志关闭时，宏展开为空语句，编译器会优化掉
+  // When logging is disabled, macros expand to empty statements and are optimized out by the compiler
   #define LOG(...) do {} while(0)
   #define LOG_DEVICE(...) do {} while(0)
 #endif
 
-// ==================== Xorshift32 快速伪随机数生成器 ====================
-// 替代 esp_random()，性能提升约 50%，适合高频调用场景
-static uint32_t s_rngState = 0;  // 随机数种子（将在 setup() 中使用 esp_random() 初始化）
+// ==================== Xorshift32 Fast PRNG ====================
+// Replaces esp_random(), improving performance by ~50%, suitable for high-frequency calls
+static uint32_t s_rngState = 0;  // RNG seed (initialized in setup() using esp_random())
 
-// Xorshift32 核心算法：通过三次位移异或操作生成伪随机数
+// Xorshift32 core algorithm: generates pseudo-random numbers via three shift-XOR operations
 static inline uint32_t xorshift32() {
-  s_rngState ^= s_rngState << 13;  // 左移13位并异或
-  s_rngState ^= s_rngState >> 17;  // 右移17位并异或
-  s_rngState ^= s_rngState << 5;   // 左移5位并异或
+  s_rngState ^= s_rngState << 13;  // Left shift 13 bits and XOR
+  s_rngState ^= s_rngState >> 17;  // Right shift 17 bits and XOR
+  s_rngState ^= s_rngState << 5;   // Left shift 5 bits and XOR
   return s_rngState;
 }
 
-// 随机数获取接口
+// Random number getter
 static inline uint32_t fastRandom() {
   return xorshift32();
 }
 
-// 获取随机广播延迟（微秒）
-// 在 [BROADCAST_DELAY_MIN_MS, BROADCAST_DELAY_MAX_MS] 范围内生成随机延迟
-// 每个设备使用独立延迟，避免空中碰撞，使广播包呈泊松分布
+// Get random broadcast delay (microseconds)
+// Generates a random delay in [BROADCAST_DELAY_MIN_MS, BROADCAST_DELAY_MAX_MS]
+// Each device uses an independent delay to avoid air collisions and create a Poisson distribution
 /*
 static inline uint32_t getRandomDelayUs() {
   uint32_t ms = BROADCAST_DELAY_MIN_MS + (fastRandom() % (BROADCAST_DELAY_MAX_MS - BROADCAST_DELAY_MIN_MS + 1));
-  return ms * 1000UL;  // 转换为微秒
+  return ms * 1000UL;  // Convert to microseconds
 }
 */
 
 
-// ==================== 生成 BLE 合规静态随机 MAC（多样化前缀） ====================
-// 打破固定 0xC0 前缀特征，使用 16 种不同前缀（0xC0, 0xC2, ..., 0xDE）
-// 避免被商业探针（如鲸鱼、探知）识别为"蓝牙欺诈器"加入黑名单
+// ==================== Generate BLE-Compliant Static Random MAC (Diversified Prefixes) ====================
+// Breaks the fixed 0xC0 prefix pattern by using 64 valid prefixes
+// Avoids being flagged as a "Bluetooth spoofer" and blocklisted by commercial probes
 static void generateRandomMac(esp_bd_addr_t addr) {
   uint32_t r1 = fastRandom();
   uint32_t r2 = fastRandom();
   
-  // 16种合法的静态随机MAC前缀（bit6=0, bit7=1）
+  // 16 valid static random MAC prefixes (bit6=0, bit7=1)
   //uint8_t prefixOptions[] = {0xC0, 0xC2, 0xC4, 0xC6, 0xC8, 0xCA, 0xCC, 0xCE,
   //                           0xD0, 0xD2, 0xD4, 0xD6, 0xD8, 0xDA, 0xDC, 0xDE};
 
-    // 64种合法的静态随机MAC前缀（0xC0~0xFF 全部合法）
+    // 64 valid static random MAC prefixes (0xC0~0xFF are all valid)
   uint8_t prefixOptions[] = {
       0xC0,0xC1,0xC2,0xC3,0xC4,0xC5,0xC6,0xC7,
       0xC8,0xC9,0xCA,0xCB,0xCC,0xCD,0xCE,0xCF,
@@ -224,30 +224,30 @@ static void generateRandomMac(esp_bd_addr_t addr) {
       0xF0,0xF1,0xF2,0xF3,0xF4,0xF5,0xF6,0xF7,
       0xF8,0xF9,0xFA,0xFB,0xFC,0xFD,0xFE,0xFF
   };
-  uint8_t prefixIdx = (r1 >> 26) & 0x3F;  // 取高6位，范围0~63
-  //uint8_t prefixIdx = (r1 >> 28) & 0x0F;  // 取高4位作为前缀索引
-  addr[0] = prefixOptions[prefixIdx];     // 设置随机前缀
+  uint8_t prefixIdx = (r1 >> 26) & 0x3F;  // Take top 6 bits, range 0~63
+  //uint8_t prefixIdx = (r1 >> 28) & 0x0F;  // Take top 4 bits as prefix index
+  addr[0] = prefixOptions[prefixIdx];     // Set random prefix
   
-  addr[1] = (r1 >> 16) & 0xFF;           // MAC地址第2字节
-  addr[2] = (r1 >> 8)  & 0xFF;           // MAC地址第3字节
-  addr[3] = r1 & 0xFF;                   // MAC地址第4字节
-  addr[4] = (r2 >> 24) & 0xFF;           // MAC地址第5字节
-  addr[5] = (r2 >> 16) & 0xFF;           // MAC地址第6字节
+  addr[1] = (r1 >> 16) & 0xFF;           // MAC address byte 2
+  addr[2] = (r1 >> 8)  & 0xFF;           // MAC address byte 3
+  addr[3] = r1 & 0xFF;                   // MAC address byte 4
+  addr[4] = (r2 >> 24) & 0xFF;           // MAC address byte 5
+  addr[5] = (r2 >> 16) & 0xFF;           // MAC address byte 6
 }
 
-// ==================== PDU 类型设置 ====================
-// 根据设备类型选择合适的广播类型
-// pduType=1: ADV_TYPE_IND（可连接广播，用于Fast Pair等需要连接的协议）
-// pduType=0: ADV_TYPE_NONCONN_IND（非连接广播，用于Apple等单向广播协议）
+// ==================== PDU Type Configuration ====================
+// Selects the appropriate advertising type based on device type
+// pduType=1: ADV_TYPE_IND (connectable advertising, for protocols requiring connection like Fast Pair)
+// pduType=0: ADV_TYPE_NONCONN_IND (non-connectable advertising, for one-way protocols like Apple)
 static void setOptimalPduType(BLEAdvertising* adv, uint8_t pduType) {
   adv->setAdvertisementType(pduType == 1 ? ADV_TYPE_IND : ADV_TYPE_NONCONN_IND);
 }
 
-// ==================== 广播数据填充函数（协议适配层） ====================
-// 每个函数负责将特定协议的设备数据转换为 BLE 广播包格式
-// 填充流程：调用对应的 generateXXXPacket 生成原始数据包 -> 添加到 BLEAdvertisementData
+// ==================== Advertising Data Fillers (Protocol Adaptation Layer) ====================
+// Each function converts protocol-specific device data into BLE advertising packet format
+// Flow: call corresponding generateXXXPacket to build raw packet -> add to BLEAdvertisementData
 
-// 苹果音频/设置设备广播包填充
+// Apple Audio/Setup packet filler
 static void fillApplePacket(BLEAdvertisementData& ad, const void* devPtr) {
   const AppleDevice* dev = static_cast<const AppleDevice*>(devPtr);
   uint8_t packet[APPLE_AUDIO_PACKET_LEN];
@@ -256,7 +256,7 @@ static void fillApplePacket(BLEAdvertisementData& ad, const void* devPtr) {
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// Google Fast Pair 设备广播包填充
+// Google Fast Pair packet filler
 static void fillFastPairPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const FastPairDevice* dev = static_cast<const FastPairDevice*>(devPtr);
   uint8_t packet[FAST_PAIR_PACKET_LEN];
@@ -265,7 +265,7 @@ static void fillFastPairPacket(BLEAdvertisementData& ad, const void* devPtr) {
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 自定义设备广播包填充（复用 AppleDevice 结构体）
+// Custom device packet filler (reuses AppleDevice struct)
 static void fillCustomPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const CustomDevice* dev = static_cast<const CustomDevice*>(devPtr);
   uint8_t packet[APPLE_AUDIO_PACKET_LEN];
@@ -274,7 +274,7 @@ static void fillCustomPacket(BLEAdvertisementData& ad, const void* devPtr) {
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 苹果动作弹窗设备广播包填充
+// Apple Action Modal packet filler
 static void fillAppleActionModalPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const AppleActionModalDevice* dev = static_cast<const AppleActionModalDevice*>(devPtr);
   uint8_t packet[APPLE_ACTION_MODAL_LEN];
@@ -283,7 +283,7 @@ static void fillAppleActionModalPacket(BLEAdvertisementData& ad, const void* dev
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 苹果iOS17崩溃设备广播包填充
+// Apple iOS17 Crash packet filler
 static void fillAppleIos17CrashPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const AppleIos17CrashDevice* dev = static_cast<const AppleIos17CrashDevice*>(devPtr);
   uint8_t packet[APPLE_IOS17_CRASH_LEN];
@@ -292,7 +292,7 @@ static void fillAppleIos17CrashPacket(BLEAdvertisementData& ad, const void* devP
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 苹果Airtag设备广播包填充
+// Apple Airtag packet filler
 static void fillAppleAirtagPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const AppleAirtagDevice* dev = static_cast<const AppleAirtagDevice*>(devPtr);
   uint8_t packet[APPLE_AIRTAG_PACKET_LEN];
@@ -301,7 +301,7 @@ static void fillAppleAirtagPacket(BLEAdvertisementData& ad, const void* devPtr) 
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 苹果"非你的设备"广播包填充
+// Apple "Not Your Device" packet filler
 static void fillAppleNotYourDevicePacket(BLEAdvertisementData& ad, const void* devPtr) {
   const AppleNotYourDevice* dev = static_cast<const AppleNotYourDevice*>(devPtr);
   uint8_t packet[APPLE_NOT_YOUR_DEVICE_LEN];
@@ -310,7 +310,7 @@ static void fillAppleNotYourDevicePacket(BLEAdvertisementData& ad, const void* d
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 三星耳机 Easy Setup 广播包填充
+// Samsung Earbuds Easy Setup packet filler
 static void fillSamsungBudsPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const SamsungBudsDevice* dev = static_cast<const SamsungBudsDevice*>(devPtr);
   uint8_t packet[SAMSUNG_BUDS_PACKET_LEN];
@@ -319,7 +319,7 @@ static void fillSamsungBudsPacket(BLEAdvertisementData& ad, const void* devPtr) 
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// 三星手表 Easy Setup 广播包填充
+// Samsung Watch Easy Setup packet filler
 static void fillSamsungWatchPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const SamsungWatchDevice* dev = static_cast<const SamsungWatchDevice*>(devPtr);
   uint8_t packet[SAMSUNG_WATCH_PACKET_LEN];
@@ -328,7 +328,7 @@ static void fillSamsungWatchPacket(BLEAdvertisementData& ad, const void* devPtr)
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// Lovespouse 设备广播包填充（播放/停止指令）
+// Lovespouse packet filler (Play/Stop commands)
 static void fillLovespousePacket(BLEAdvertisementData& ad, const void* devPtr) {
   const LovespouseDevice* dev = static_cast<const LovespouseDevice*>(devPtr);
   uint8_t packet[LOVESPOUSE_PACKET_LEN];
@@ -337,7 +337,7 @@ static void fillLovespousePacket(BLEAdvertisementData& ad, const void* devPtr) {
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// Microsoft Swift Pair 广播包填充
+// Microsoft Swift Pair packet filler
 static void fillSwiftPairPacket(BLEAdvertisementData& ad, const void* devPtr) {
   const SwiftPairDevice* dev = static_cast<const SwiftPairDevice*>(devPtr);
   uint8_t packet[SWIFT_PAIR_PACKET_LEN];
@@ -346,10 +346,10 @@ static void fillSwiftPairPacket(BLEAdvertisementData& ad, const void* devPtr) {
   ad.addData(std::string(reinterpret_cast<char*>(packet), len));
 }
 
-// ==================== 真实设备名称池（反欺骗用） ====================
-// 收集市面上常见的真无线耳机和智能手环名称
-// 每发送一个广播包就随机更换一个名称，模拟"多个真实设备轮换"
-// 对抗 iOS 17+ 的反欺骗指纹机制（统计同一 MAC/RSSI 下的设备名称变化频率）
+// ==================== Realistic Device Name Pool (Anti-Spoofing) ====================
+// Pool of common TWS earbuds and smart band names on the market
+// Randomly rotates a name per packet to simulate "multiple real devices rotating"
+// Counters iOS 17+ anti-spoofing fingerprinting (which tracks device name change frequency under same MAC/RSSI)
 static const char* s_deviceNamePool[] = {
   "FreeBuds SE", "FreeBuds 5i", "FreeBuds 6i", "FreeBuds Pro 2", "FreeBuds Pro 3",
   "Earbuds X5", "Earbuds X6", "Earbuds 3 Pro", "Earbuds X7",
@@ -359,200 +359,200 @@ static const char* s_deviceNamePool[] = {
   "Jabra Elite 10", "Sony LinkBuds S", "Bose QC Ultra",
   "Nothing Ear (2)", "Oppo Enco X2", "Xiaomi Buds 3"
 };
-#define NAME_POOL_COUNT (sizeof(s_deviceNamePool) / sizeof(s_deviceNamePool[0]))  // 名称池大小
+#define NAME_POOL_COUNT (sizeof(s_deviceNamePool) / sizeof(s_deviceNamePool[0]))  // Name pool size
 
-// ==================== 动态更换 GATT 设备名 ====================
-// 每次广播前随机更换设备名称，提高反侦测能力
-// 50%概率在名称后追加一个十六进制数字，增加名称多样性
+// ==================== Dynamically Rotate GATT Device Name ====================
+// Randomly changes device name before each broadcast to improve anti-detection
+// 50% chance to append a hex digit for increased name diversity
 static void updateRandomDeviceName() {
-  uint32_t nameIdx = fastRandom() % NAME_POOL_COUNT;         // 随机选择一个基础名称
+  uint32_t nameIdx = fastRandom() % NAME_POOL_COUNT;         // Randomly select a base name
   const char* baseName = s_deviceNamePool[nameIdx];
-  if (fastRandom() & 0x01) {                                 // 50%概率追加数字后缀
+  if (fastRandom() & 0x01) {                                 // 50% chance to append hex suffix
     char nameBuf[16];
-    snprintf(nameBuf, sizeof(nameBuf), "%s %X", baseName, fastRandom() & 0x0F);  // 追加0-F
+    snprintf(nameBuf, sizeof(nameBuf), "%s %X", baseName, fastRandom() & 0x0F);  // Append 0-F
     esp_ble_gap_set_device_name(nameBuf);
   } else {
-    esp_ble_gap_set_device_name(baseName);                   // 使用原始名称
+    esp_ble_gap_set_device_name(baseName);                   // Use original name
   }
 }
 
-// ==================== 初始化设备列表（全协议设备加载） ====================
-// 将所有协议的设备加载到统一的 s_deviceList 数组中
-// 每个设备包含：名称、填充函数指针、私有数据指针、PDU类型、类别
+// ==================== Initialize Device List (Load All Protocols) ====================
+// Loads devices from all protocols into the unified s_deviceList array
+// Each entry includes: name, filler function pointer, private data pointer, PDU type, category
 static void initDeviceList() {
-  int idx = 0;  // 当前设备列表索引
+  int idx = 0;  // Current device list index
 
-  // ========== 第一组：苹果设备（5个子类别） ==========
-  LOG(">>> 加载苹果设备...");
+  // ========== Group 1: Apple Devices (5 subcategories) ==========
+  LOG(">>> Loading Apple devices...");
 
-  // Apple Audio/Setup（音频设备+AppleTV设置等）
+  // Apple Audio/Setup (audio devices + AppleTV setup, etc.)
   s_categoryStartIdx[DEVICE_APPLE_AUDIO_SETUP] = idx;
   for (int i = 0; i < NUM_APPLE_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = ALL_DEVICES[i].name;
     s_deviceList[idx].filler   = fillApplePacket;
     s_deviceList[idx].data     = &ALL_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_APPLE_AUDIO_SETUP;
   }
   s_categoryCounts[DEVICE_APPLE_AUDIO_SETUP] = idx - s_categoryStartIdx[DEVICE_APPLE_AUDIO_SETUP];
-  LOG("    [苹果-Audio/Setup] 加载 %d 个设备", s_categoryCounts[DEVICE_APPLE_AUDIO_SETUP]);
+  LOG("    [Apple-Audio/Setup] Loaded %d devices", s_categoryCounts[DEVICE_APPLE_AUDIO_SETUP]);
 
-  // Apple Action Modal（动作弹窗，模拟NFC扫描效果）
+  // Apple Action Modal (action popups, simulates NFC scan)
   s_categoryStartIdx[DEVICE_APPLE_ACTION_MODAL] = idx;
   for (int i = 0; i < NUM_APPLE_ACTION_MODAL_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = APPLE_ACTION_MODAL_DEVICES[i].name;
     s_deviceList[idx].filler   = fillAppleActionModalPacket;
     s_deviceList[idx].data     = &APPLE_ACTION_MODAL_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_APPLE_ACTION_MODAL;
   }
   s_categoryCounts[DEVICE_APPLE_ACTION_MODAL] = idx - s_categoryStartIdx[DEVICE_APPLE_ACTION_MODAL];
-  LOG("    [苹果-动作弹窗] 加载 %d 个设备", s_categoryCounts[DEVICE_APPLE_ACTION_MODAL]);
+  LOG("    [Apple-ActionModal] Loaded %d devices", s_categoryCounts[DEVICE_APPLE_ACTION_MODAL]);
 
-  // Apple iOS17 Crash（iOS17崩溃攻击）
+  // Apple iOS17 Crash (iOS17 crash exploit)
   s_categoryStartIdx[DEVICE_APPLE_IOS17_CRASH] = idx;
   for (int i = 0; i < NUM_APPLE_IOS17_CRASH_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = APPLE_IOS17_CRASH_DEVICES[i].name;
     s_deviceList[idx].filler   = fillAppleIos17CrashPacket;
     s_deviceList[idx].data     = &APPLE_IOS17_CRASH_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_APPLE_IOS17_CRASH;
   }
   s_categoryCounts[DEVICE_APPLE_IOS17_CRASH] = idx - s_categoryStartIdx[DEVICE_APPLE_IOS17_CRASH];
-  LOG("    [苹果-iOS17崩溃] 加载 %d 个设备", s_categoryCounts[DEVICE_APPLE_IOS17_CRASH]);
+  LOG("    [Apple-iOS17Crash] Loaded %d devices", s_categoryCounts[DEVICE_APPLE_IOS17_CRASH]);
 
-  // Apple Airtag（查找弹窗）
+  // Apple Airtag (Find My popup)
   s_categoryStartIdx[DEVICE_APPLE_AIRTAG] = idx;
   for (int i = 0; i < NUM_APPLE_AIRTAG_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = APPLE_AIRTAG_DEVICES[i].name;
     s_deviceList[idx].filler   = fillAppleAirtagPacket;
     s_deviceList[idx].data     = &APPLE_AIRTAG_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_APPLE_AIRTAG;
   }
   s_categoryCounts[DEVICE_APPLE_AIRTAG] = idx - s_categoryStartIdx[DEVICE_APPLE_AIRTAG];
-  LOG("    [苹果-Airtag] 加载 %d 个设备", s_categoryCounts[DEVICE_APPLE_AIRTAG]);
+  LOG("    [Apple-Airtag] Loaded %d devices", s_categoryCounts[DEVICE_APPLE_AIRTAG]);
 
-  // Apple Not Your Device（"非你的设备"弹窗，含颜色变体）
+  // Apple Not Your Device ("Not Your Device" popup, with color variants)
   s_categoryStartIdx[DEVICE_APPLE_NOT_YOUR_DEVICE] = idx;
   for (int i = 0; i < NUM_APPLE_NOT_YOUR_DEVICE_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = APPLE_NOT_YOUR_DEVICE_DEVICES[i].name;
     s_deviceList[idx].filler   = fillAppleNotYourDevicePacket;
     s_deviceList[idx].data     = &APPLE_NOT_YOUR_DEVICE_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_APPLE_NOT_YOUR_DEVICE;
   }
   s_categoryCounts[DEVICE_APPLE_NOT_YOUR_DEVICE] = idx - s_categoryStartIdx[DEVICE_APPLE_NOT_YOUR_DEVICE];
-  LOG("    [苹果-非你的设备] 加载 %d 个设备", s_categoryCounts[DEVICE_APPLE_NOT_YOUR_DEVICE]);
+  LOG("    [Apple-NotYourDevice] Loaded %d devices", s_categoryCounts[DEVICE_APPLE_NOT_YOUR_DEVICE]);
 
-  // 统计苹果设备总数
+  // Count total Apple devices
   int appleTotal = 0;
   for (int c = CATEGORY_APPLE_START; c <= CATEGORY_APPLE_END; c++) appleTotal += s_categoryCounts[c];
-  LOG(">>> 苹果设备总计: %d 个", appleTotal);
+  LOG(">>> Total Apple devices: %d", appleTotal);
 
-  // ========== 第二组：安卓设备（6个子类别） ==========
-  LOG(">>> 加载安卓设备...");
+  // ========== Group 2: Android Devices (6 subcategories) ==========
+  LOG(">>> Loading Android devices...");
 
-  // Google Fast Pair（快速配对，467个设备）
+  // Google Fast Pair
   s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR] = idx;
   for (int i = 0; i < NUM_FASTPAIR_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = FAST_PAIR_DEVICES[i].name;
     s_deviceList[idx].filler   = fillFastPairPacket;
     s_deviceList[idx].data     = &FAST_PAIR_DEVICES[i];
-    s_deviceList[idx].pduType  = 1;  // <--- 原来是 0，改为 1（可连接）
+    s_deviceList[idx].pduType  = 1;  // <--- Changed from 0 to 1 (connectable)
     s_deviceList[idx].category = DEVICE_ANDROID_FAST_PAIR;
   }
   s_categoryCounts[DEVICE_ANDROID_FAST_PAIR] = idx - s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR];
-  LOG("    [安卓-Fast Pair] 加载 %d 个设备", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR]);
+  LOG("    [Android-FastPair] Loaded %d devices", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR]);
 
-  // Fast Pair Debug（调试模式设备）
+  // Fast Pair Debug (debug mode devices)
   s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR_DEBUG] = idx;
   for (int i = 0; i < NUM_FAST_PAIR_DEBUG_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = FAST_PAIR_DEBUG_DEVICES[i].name;
     s_deviceList[idx].filler   = fillFastPairPacket;
     s_deviceList[idx].data     = &FAST_PAIR_DEBUG_DEVICES[i];
-    s_deviceList[idx].pduType  = 1;  // <--- 原来是 0，改为 1（可连接）
+    s_deviceList[idx].pduType  = 1;  // <--- Changed from 0 to 1 (connectable)
     s_deviceList[idx].category = DEVICE_ANDROID_FAST_PAIR_DEBUG;
   }
   s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_DEBUG] = idx - s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR_DEBUG];
-  LOG("    [安卓-调试设备] 加载 %d 个设备", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_DEBUG]);
+  LOG("    [Android-Debug] Loaded %d devices", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_DEBUG]);
 
-  // Fast Pair Non Production（非生产环境设备）
+  // Fast Pair Non Production (non-production devices)
   s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR_NON_PROD] = idx;
   for (int i = 0; i < NUM_FAST_PAIR_NON_PRODUCTION_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = FAST_PAIR_NON_PRODUCTION_DEVICES[i].name;
     s_deviceList[idx].filler   = fillFastPairPacket;
     s_deviceList[idx].data     = &FAST_PAIR_NON_PRODUCTION_DEVICES[i];
-    s_deviceList[idx].pduType  = 1;  // <--- 原来是 0，改为 1（可连接）
+    s_deviceList[idx].pduType  = 1;  // <--- Changed from 0 to 1 (connectable)
     s_deviceList[idx].category = DEVICE_ANDROID_FAST_PAIR_NON_PROD;
   }
   s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_NON_PROD] = idx - s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR_NON_PROD];
-  LOG("    [安卓-非生产设备] 加载 %d 个设备", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_NON_PROD]);
+  LOG("    [Android-NonProd] Loaded %d devices", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_NON_PROD]);
 
-  // Fast Pair Phone Setup（手机设置设备）
+  // Fast Pair Phone Setup (phone setup devices)
   s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR_PHONE] = idx;
   for (int i = 0; i < NUM_FAST_PAIR_PHONE_SETUP_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = FAST_PAIR_PHONE_SETUP_DEVICES[i].name;
     s_deviceList[idx].filler   = fillFastPairPacket;
     s_deviceList[idx].data     = &FAST_PAIR_PHONE_SETUP_DEVICES[i];
-    s_deviceList[idx].pduType  = 1;  // <--- 原来是 0，改为 1（可连接）
+    s_deviceList[idx].pduType  = 1;  // <--- Changed from 0 to 1 (connectable)
     s_deviceList[idx].category = DEVICE_ANDROID_FAST_PAIR_PHONE;
   }
   s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_PHONE] = idx - s_categoryStartIdx[DEVICE_ANDROID_FAST_PAIR_PHONE];
-  LOG("    [安卓-手机设置] 加载 %d 个设备", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_PHONE]);
+  LOG("    [Android-PhoneSetup] Loaded %d devices", s_categoryCounts[DEVICE_ANDROID_FAST_PAIR_PHONE]);
 
-  // Samsung Buds（三星耳机 Easy Setup）
+  // Samsung Buds (Samsung Earbuds Easy Setup)
   s_categoryStartIdx[DEVICE_ANDROID_SAMSUNG_BUDS] = idx;
   for (int i = 0; i < NUM_SAMSUNG_BUDS_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = SAMSUNG_BUDS_DEVICES[i].name;
     s_deviceList[idx].filler   = fillSamsungBudsPacket;
     s_deviceList[idx].data     = &SAMSUNG_BUDS_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_ANDROID_SAMSUNG_BUDS;
   }
   s_categoryCounts[DEVICE_ANDROID_SAMSUNG_BUDS] = idx - s_categoryStartIdx[DEVICE_ANDROID_SAMSUNG_BUDS];
-  LOG("    [安卓-三星耳机] 加载 %d 个设备", s_categoryCounts[DEVICE_ANDROID_SAMSUNG_BUDS]);
+  LOG("    [Android-SamsungBuds] Loaded %d devices", s_categoryCounts[DEVICE_ANDROID_SAMSUNG_BUDS]);
 
-  // Samsung Watch（三星手表 Easy Setup）
+  // Samsung Watch (Samsung Watch Easy Setup)
   s_categoryStartIdx[DEVICE_ANDROID_SAMSUNG_WATCH] = idx;
   for (int i = 0; i < NUM_SAMSUNG_WATCH_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = SAMSUNG_WATCH_DEVICES[i].name;
     s_deviceList[idx].filler   = fillSamsungWatchPacket;
     s_deviceList[idx].data     = &SAMSUNG_WATCH_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_ANDROID_SAMSUNG_WATCH;
   }
   s_categoryCounts[DEVICE_ANDROID_SAMSUNG_WATCH] = idx - s_categoryStartIdx[DEVICE_ANDROID_SAMSUNG_WATCH];
-  LOG("    [安卓-三星手表] 加载 %d 个设备", s_categoryCounts[DEVICE_ANDROID_SAMSUNG_WATCH]);
+  LOG("    [Android-SamsungWatch] Loaded %d devices", s_categoryCounts[DEVICE_ANDROID_SAMSUNG_WATCH]);
 
-  // 统计安卓设备总数
+  // Count total Android devices
   int androidTotal = 0;
   for (int c = CATEGORY_ANDROID_START; c <= CATEGORY_ANDROID_END; c++) androidTotal += s_categoryCounts[c];
-  LOG(">>> 安卓设备总计: %d 个", androidTotal);
+  LOG(">>> Total Android devices: %d", androidTotal);
 
-  // ========== 第三组：电脑设备（1个子类别） ==========
-  LOG(">>> 加载电脑设备...");
+  // ========== Group 3: PC Devices (1 subcategory) ==========
+  LOG(">>> Loading PC devices...");
 
-  // Microsoft Swift Pair（Windows快速配对）
+  // Microsoft Swift Pair (Windows quick pairing)
   s_categoryStartIdx[DEVICE_PC_MICROSOFT_SWIFT_PAIR] = idx;
   for (int i = 0; i < NUM_SWIFT_PAIR_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = SWIFT_PAIR_DEVICES[i].name;
     s_deviceList[idx].filler   = fillSwiftPairPacket;
     s_deviceList[idx].data     = &SWIFT_PAIR_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_PC_MICROSOFT_SWIFT_PAIR;
   }
   s_categoryCounts[DEVICE_PC_MICROSOFT_SWIFT_PAIR] = idx - s_categoryStartIdx[DEVICE_PC_MICROSOFT_SWIFT_PAIR];
-  LOG("    [电脑-Windows] 加载 %d 个设备", s_categoryCounts[DEVICE_PC_MICROSOFT_SWIFT_PAIR]);
+  LOG("    [PC-Windows] Loaded %d devices", s_categoryCounts[DEVICE_PC_MICROSOFT_SWIFT_PAIR]);
 
-  LOG(">>> 电脑设备总计: %d 个", s_categoryCounts[DEVICE_PC_MICROSOFT_SWIFT_PAIR]);
+  LOG(">>> Total PC devices: %d", s_categoryCounts[DEVICE_PC_MICROSOFT_SWIFT_PAIR]);
 
-  // ========== 第四组：其他设备（3个子类别） ==========
-  LOG(">>> 加载其他设备...");
+  // ========== Group 4: Other Devices (3 subcategories) ==========
+  LOG(">>> Loading Other devices...");
 
-  // ========== 第四组：其他设备 ==========
+  // ========== Group 4: Other Devices ==========
 /*
-// Custom（自定义设备 - 已迁移到 ALL_DEVICES）
+// Custom (custom devices - migrated to ALL_DEVICES)
 s_categoryStartIdx[DEVICE_OTHER_CUSTOM] = idx;
 for (int i = 0; i < NUM_CUSTOM_DEVICES && idx < MAX_DEVICES; i++, idx++) {
   s_deviceList[idx].name     = CUSTOM_DEVICES[i].name;
@@ -562,56 +562,56 @@ for (int i = 0; i < NUM_CUSTOM_DEVICES && idx < MAX_DEVICES; i++, idx++) {
   s_deviceList[idx].category = DEVICE_OTHER_CUSTOM;
 }
 s_categoryCounts[DEVICE_OTHER_CUSTOM] = idx - s_categoryStartIdx[DEVICE_OTHER_CUSTOM];
-LOG("    [其他-自定义] 加载 %d 个设备", s_categoryCounts[DEVICE_OTHER_CUSTOM]);
+LOG("    [Other-Custom] Loaded %d devices", s_categoryCounts[DEVICE_OTHER_CUSTOM]);
 */
 
-  // Lovespouse Play（播放指令）
+  // Lovespouse Play (playback command)
   s_categoryStartIdx[DEVICE_OTHER_LOVESPOUSE_PLAY] = idx;
   for (int i = 0; i < NUM_LOVESPOUSE_PLAY_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = LOVESPOUSE_PLAY_DEVICES[i].name;
     s_deviceList[idx].filler   = fillLovespousePacket;
     s_deviceList[idx].data     = &LOVESPOUSE_PLAY_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_OTHER_LOVESPOUSE_PLAY;
   }
   s_categoryCounts[DEVICE_OTHER_LOVESPOUSE_PLAY] = idx - s_categoryStartIdx[DEVICE_OTHER_LOVESPOUSE_PLAY];
-  LOG("    [其他-Lovespouse播放] 加载 %d 个设备", s_categoryCounts[DEVICE_OTHER_LOVESPOUSE_PLAY]);
+  LOG("    [Other-LovespousePlay] Loaded %d devices", s_categoryCounts[DEVICE_OTHER_LOVESPOUSE_PLAY]);
 
-  // Lovespouse Stop（停止指令）
+  // Lovespouse Stop (stop command)
   s_categoryStartIdx[DEVICE_OTHER_LOVESPOUSE_STOP] = idx;
   for (int i = 0; i < NUM_LOVESPOUSE_STOP_DEVICES && idx < MAX_DEVICES; i++, idx++) {
     s_deviceList[idx].name     = LOVESPOUSE_STOP_DEVICES[i].name;
     s_deviceList[idx].filler   = fillLovespousePacket;
     s_deviceList[idx].data     = &LOVESPOUSE_STOP_DEVICES[i];
-    s_deviceList[idx].pduType  = 0;  // 非连接广播
+    s_deviceList[idx].pduType  = 0;  // Non-connectable advertising
     s_deviceList[idx].category = DEVICE_OTHER_LOVESPOUSE_STOP;
   }
   s_categoryCounts[DEVICE_OTHER_LOVESPOUSE_STOP] = idx - s_categoryStartIdx[DEVICE_OTHER_LOVESPOUSE_STOP];
-  LOG("    [其他-Lovespouse停止] 加载 %d 个设备", s_categoryCounts[DEVICE_OTHER_LOVESPOUSE_STOP]);
+  LOG("    [Other-LovespouseStop] Loaded %d devices", s_categoryCounts[DEVICE_OTHER_LOVESPOUSE_STOP]);
 
-  // 统计其他设备总数
+  // Count total Other devices
   int otherTotal = 0;
   for (int c = CATEGORY_OTHER_START; c <= CATEGORY_OTHER_END; c++) otherTotal += s_categoryCounts[c];
-  LOG(">>> 其他设备总计: %d 个", otherTotal);
+  LOG(">>> Total Other devices: %d", otherTotal);
 
-  // 更新设备总数
+  // Update total device count
   s_totalDevices = idx;
 
-  // 初始化大类分组信息（计算每个大类的设备总数）
+  // Initialize group info (calculate total devices per group)
   for (int i = 0; i < NUM_GROUPS; i++) {
     s_categoryGroups[i].totalCount = 0;
     for (int c = s_categoryGroups[i].startCategory; c <= s_categoryGroups[i].endCategory; c++) {
       s_categoryGroups[i].totalCount += s_categoryCounts[c];
     }
-    s_categoryGroups[i].currentIdx = 0;  // 重置当前轮询位置
+    s_categoryGroups[i].currentIdx = 0;  // Reset current polling offset
   }
 
-  // ==================== 预计算设备映射表（O(1)查找优化） ====================
-  // 将每个大类内的设备索引预先计算并存储到映射表中
-  // 这样在 performBroadcast 中可以直接通过 groupIdx 和 offset 获取设备在 s_deviceList 中的索引
+  // ==================== Precomputed Device Mapping Table (O(1) Lookup) ====================
+  // Precompute device indices for each group and store in the mapping table
+  // Allows performBroadcast to get the index in s_deviceList directly via groupIdx and offset
   for (int groupIdx = 0; groupIdx < NUM_GROUPS; groupIdx++) {
     CategoryGroup& group = s_categoryGroups[groupIdx];
-    int mapOffset = 0;  // 当前大类在映射表中的偏移
+    int mapOffset = 0;  // Offset of the current group in the mapping table
     for (int c = group.startCategory; c <= group.endCategory; c++) {
       int catCount = s_categoryCounts[c];
       int catStart = s_categoryStartIdx[c];
@@ -621,35 +621,35 @@ LOG("    [其他-自定义] 加载 %d 个设备", s_categoryCounts[DEVICE_OTHER_
     }
   }
 
-  // 输出设备加载完成日志
+  // Print device loading completion log
   LOG("========================================");
-  LOG("设备加载完成! 总计: %d 个设备", s_totalDevices);
-  LOG("  - 苹果设备: %d 个", s_categoryGroups[0].totalCount);
-  LOG("  - 安卓设备: %d 个", s_categoryGroups[1].totalCount);
-  LOG("  - 电脑设备: %d 个", s_categoryGroups[2].totalCount);
-  LOG("  - 其他设备: %d 个", s_categoryGroups[3].totalCount);
+  LOG("Device loading complete! Total: %d devices", s_totalDevices);
+  LOG("  - Apple Devices: %d", s_categoryGroups[0].totalCount);
+  LOG("  - Android Devices: %d", s_categoryGroups[1].totalCount);
+  LOG("  - PC Devices: %d", s_categoryGroups[2].totalCount);
+  LOG("  - Other Devices: %d", s_categoryGroups[3].totalCount);
   LOG("========================================");
 }
 
-// ==================== 设置满功率发射 ====================
-// 将所有 BLE 功率类型设置为最大值，确保广播覆盖范围最大
-// 包括：默认功率、广播功率、扫描功率、连接句柄功率
+// ==================== Set Maximum TX Power ====================
+// Sets all BLE power types to maximum to ensure maximum broadcast coverage
+// Includes: default power, advertising power, scan power, connection handle power
 static void setMaxTxPower() {
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, MAX_TX_POWER_LVL);  // 默认功率
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV,     MAX_TX_POWER_LVL);  // 广播功率
-  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN,    MAX_TX_POWER_LVL);  // 扫描功率
-  // 设置所有连接句柄的功率（共9个）
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, MAX_TX_POWER_LVL);  // Default power
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV,     MAX_TX_POWER_LVL);  // Advertising power
+  esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_SCAN,    MAX_TX_POWER_LVL);  // Scan power
+  // Set power for all connection handles (9 total)
   for (int i = ESP_BLE_PWR_TYPE_CONN_HDL0; i <= ESP_BLE_PWR_TYPE_CONN_HDL8; i++) {
     esp_ble_tx_power_set(static_cast<esp_ble_power_type_t>(i), MAX_TX_POWER_LVL);
   }
 }
 
-// ==================== LED 状态控制（设备类别指示） ====================
-// 根据当前广播的设备类别控制 LED 状态，便于肉眼识别当前正在广播的设备类型
-// 苹果设备：右灯亮
-// 安卓设备：左灯亮
-// 电脑设备：左灯亮
-// 其他设备：两灯都亮
+// ==================== LED Status Control (Device Category Indicator) ====================
+// Controls LED state based on the currently broadcast device category for visual identification
+// Apple devices: Right LED on
+// Android devices: Left LED on
+// PC devices: Left LED on
+// Other devices: Both LEDs on
 static void setLedState(DeviceCategory category) {
 #if LED_ENABLE == 1
   if (category >= CATEGORY_APPLE_START && category <= CATEGORY_APPLE_END) {
@@ -671,90 +671,90 @@ static void setLedState(DeviceCategory category) {
 #endif
 }
 
-// ==================== 广播轮次完成 LED 闪烁指示 ====================
-// 一轮广播完成后，LED 交替闪烁2次，表示轮次结束
+// ==================== Round Complete LED Blink Indicator ====================
+// After a broadcast round finishes, LEDs blink alternately twice to indicate round end
 static void flashRoundComplete() {
 #if LED_ENABLE == 1
   for (int i = 0; i < 2; i++) {
     LED_ON(LEFT_LED_GPIO);
     LED_OFF(RIGHT_LED_GPIO);
-    esp_rom_delay_us(30000);   // 亮30ms（使用 esp_rom_delay_us 避免阻塞调度器）
+    esp_rom_delay_us(30000);   // On for 30ms (using esp_rom_delay_us to avoid blocking scheduler)
     LED_OFF(LEFT_LED_GPIO);
     LED_ON(RIGHT_LED_GPIO);
-    esp_rom_delay_us(30000);   // 亮30ms
+    esp_rom_delay_us(30000);   // On for 30ms
   }
   LED_OFF(LEFT_LED_GPIO);
   LED_OFF(RIGHT_LED_GPIO);
 #endif
 }
 
-// ==================== BLE 初始化（带重试机制） ====================
-// 在射频干扰下，esp_bt_controller_init() 可能返回 ESP_ERR_BT_NO_MEM
-// 因此需要实现重试机制，最多重试 BLE_INIT_RETRY_MAX 次
-// 每次重试间隔 100ms（50ms disable + 50ms enable）
+// ==================== BLE Initialization (with Retry Mechanism) ====================
+// Under RF interference, esp_bt_controller_init() may return ESP_ERR_BT_NO_MEM
+// Therefore a retry mechanism is implemented, up to BLE_INIT_RETRY_MAX attempts
+// 100ms per retry (50ms disable + 50ms enable)
 static bool initBLE() {
   int retry = 0;
   while (retry < BLE_INIT_RETRY_MAX) {
-    // 先禁用再启用 BLE 控制器，确保状态干净
+    // Disable then enable BLE controller to ensure a clean state
     esp_bt_controller_disable();
     delay(50);
     esp_bt_controller_enable(ESP_BT_MODE_BLE);
     delay(50);
 
-    // 初始化 BLE 设备（设备名为空，后续动态设置）
+    // Initialize BLE device (empty name, dynamically set later)
     BLEDevice::init("");
     esp_ble_gap_set_device_name("");
 
-    // 创建 BLE Server（虽然我们只做广播，但需要 Server 对象获取 Advertising）
+    // Create BLE Server (even though we only advertise, Server object is needed to get Advertising)
   s_pServer = BLEDevice::createServer();
 if (!s_pServer) { retry++; continue; }
-s_advertising = s_pServer->getAdvertising();// 获取广播控制器
+s_advertising = s_pServer->getAdvertising();// Get advertising controller
 
-    // 获取广播控制器
+    // Get advertising controller
     //s_advertising = pServer->getAdvertising();
     if (!s_advertising) { retry++; continue; }
 
-    // 设置广播间隔（0x00A4 = 128.75ms，避免 iOS Coalescing）
+    // Set advertising interval (0x00A4 = 128.75ms, avoids iOS Coalescing)
     s_advertising->setMinInterval(ADV_MIN_INTERVAL);
     s_advertising->setMaxInterval(ADV_MAX_INTERVAL);
 
-    // 设置初始随机 MAC 地址
+    // Set initial random MAC address
     esp_bd_addr_t init_addr;
     generateRandomMac(init_addr);
     s_advertising->setDeviceAddress(init_addr, BLE_ADDR_TYPE_RANDOM);
 
-    // 设置最大功率发射
+    // Set max TX power
     setMaxTxPower();
     LOG("BLE initialized (attempt %d)", retry + 1);
     return true;
   }
 
-  // 所有重试都失败，记录错误日志
+  // All retries failed, log error
   LOG("FATAL: BLE init failed after %d retries", BLE_INIT_RETRY_MAX);
   return false;
 }
 
-#define ROUND_DELAY_MS 3000  // 每轮广播完成后的休息时间（3秒）
+#define ROUND_DELAY_MS 3000  // Rest time after each broadcast round (3 seconds)
 
-// ==================== 在大类中查找下一个设备索引（O(1)查找） ====================
-// 通过预计算的映射表 s_groupDeviceMap 直接获取设备索引
-// 时间复杂度为 O(1)，消除了运行时循环查找
-// 返回值: 设备在 s_deviceList 中的索引，-1 表示该大类已遍历完毕
+// ==================== Find Next Device Index in Group (O(1) Lookup) ====================
+// Directly retrieves device index from precomputed mapping table s_groupDeviceMap
+// O(1) time complexity, eliminating runtime loop search
+// Return value: device index in s_deviceList, or -1 if this group is exhausted
 static inline int findNextDeviceInGroup(int groupIdx, int currentGroupIndex) {
   CategoryGroup& group = s_categoryGroups[groupIdx];
   if (currentGroupIndex >= group.totalCount) {
-    return -1;  // 该大类已遍历完毕
+    return -1;  // This group has finished iterating
   }
-  return s_groupDeviceMap[groupIdx][currentGroupIndex];  // 直接查表获取索引
+  return s_groupDeviceMap[groupIdx][currentGroupIndex];  // Direct table lookup
 }
 
-// ==================== 执行单次广播（核心轮询逻辑） ====================
-// 每次调用执行一个设备的广播
-// 使用轮次轮转算法实现真正的交错轮询（苹果→安卓→电脑→其他→苹果→安卓...）
-// 当某大类设备数多于其他大类时，通过多次轮转到该大类实现均匀分布
+// ==================== Execute Single Broadcast (Core Polling Logic) ====================
+// Broadcasts one device per call
+// Uses round-robin rotation for true interleaved polling (Apple -> Android -> PC -> Other -> Apple -> Android...)
+// When one group has more devices than others, extra rotations distribute them evenly
 static esp_bd_addr_t s_adv_addr;
 static bool s_addr_initialized = false;
-// ==================== 执行单次广播（核心轮询逻辑） ====================
+// ==================== Execute Single Broadcast (Core Polling Logic) ====================
 
 static void performBroadcast() {
     if (!s_isInitialized || !s_advertising || s_totalDevices <= 0) return;
@@ -766,10 +766,10 @@ static void performBroadcast() {
             s_groupCurrentIdx[i] = 0;
         }
         s_globalRoundIdx = 0;
-        LOG("========== 开始第 %d 轮广播 ==========", s_roundCount);
-        LOG("本轮将广播 %d 个设备，预计耗时: %.1f 秒",
+        LOG("========== Starting Round %d ==========", s_roundCount);
+        LOG("Broadcasting %d devices this round, estimated time: %.1f s",
             s_totalDevices,
-            s_totalDevices * 0.3f + 3.0f);   // 直接秒
+            s_totalDevices * 0.3f + 3.0f);   // Direct seconds
     }
 
     int targetGroupIdx = -1;
@@ -790,7 +790,7 @@ static void performBroadcast() {
 
     const DeviceDesc& desc = s_deviceList[targetDeviceIdx];
 
-    // ========== 类别标志 ==========
+    // ========== Category Flags ==========
     bool isApple = (desc.category >= CATEGORY_APPLE_START && desc.category <= CATEGORY_APPLE_END);
     bool isSamsung = (desc.category == DEVICE_ANDROID_SAMSUNG_BUDS || desc.category == DEVICE_ANDROID_SAMSUNG_WATCH);
     bool isFastPair = (desc.category >= DEVICE_ANDROID_FAST_PAIR && desc.category <= DEVICE_ANDROID_FAST_PAIR_PHONE);
@@ -798,7 +798,7 @@ static void performBroadcast() {
 
     LOG_DEVICE(s_categoryNames[desc.category], desc.name, s_devicesBroadcastThisRound + 1, s_totalDevices);
 
-    // ========== 设置广播参数 ==========
+    // ========== Configure Advertising Parameters ==========
     generateRandomMac(s_adv_addr);
     s_advertising->setDeviceAddress(s_adv_addr, BLE_ADDR_TYPE_RANDOM);
 
@@ -807,7 +807,7 @@ static void performBroadcast() {
     BLEAdvertisementData ad;
     desc.filler(ad, desc.data);
 
-    // 三星 Buds 扫描响应
+    // Samsung Buds scan response
     if (desc.category == DEVICE_ANDROID_SAMSUNG_BUDS) {
         BLEAdvertisementData scanRsp;
         uint8_t scanData[] = {
@@ -820,7 +820,7 @@ static void performBroadcast() {
         s_advertising->setScanResponseData(scanRsp);
     }
 
-    // Fast Pair 添加 Service UUID
+    // Add Service UUID for Fast Pair
     if (isFastPair) {
         uint8_t serviceUUID_AD[] = {0x03, 0x03, 0x2C, 0xFE};
         ad.addData(std::string(reinterpret_cast<const char*>(serviceUUID_AD), sizeof(serviceUUID_AD)));
@@ -829,9 +829,9 @@ static void performBroadcast() {
     setOptimalPduType(s_advertising, desc.pduType);
     s_advertising->setAdvertisementData(ad);
 
-    // ========== 广播执行策略（每个分支独立管理 start/stop） ==========
+    // ========== Broadcast Execution Strategy (Each branch manages start/stop independently) ==========
     if (isLovespouse) {
-        // 强力连发：10次 × 30ms，间隔 5ms，总耗时约 350ms
+        // High-frequency burst: 10x 30ms, 5ms gap, ~350ms total
         for (int i = 0; i < 10; i++) {
             s_advertising->start();
             esp_rom_delay_us(30000);
@@ -841,14 +841,14 @@ static void performBroadcast() {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     else if (isFastPair) {
-        // 长持 300~500ms，足够 Android 连接
+        // Hold 300~500ms, enough for Android to connect
         uint32_t duration = 300 + (fastRandom() % 200);
         s_advertising->start();
         vTaskDelay(pdMS_TO_TICKS(duration));
         s_advertising->stop();
     }
     else if (isApple || isSamsung) {
-        // 短促连发 3 次，总耗时 280ms
+        // Short burst 3x, 280ms total
         for (int i = 0; i < 3; i++) {
             s_advertising->start();
             esp_rom_delay_us(80000);
@@ -857,26 +857,26 @@ static void performBroadcast() {
         }
     }
     else {
-        // 其他设备（Swift Pair 等）单次广播 100ms
+        // Other devices (Swift Pair, etc.) single broadcast 100ms
         s_advertising->start();
         vTaskDelay(pdMS_TO_TICKS(100));
         s_advertising->stop();
     }
 
-    // ========== LED 指示（已禁用） ==========
+    // ========== LED Indication (Disabled) ==========
     setLedState(desc.category);
     LED_OFF(LEFT_LED_GPIO);
     LED_OFF(RIGHT_LED_GPIO);
 
-    // ========== 设备间随机间隔（10~30ms，防碰撞） ==========
+    // ========== Random Inter-Device Gap (10~30ms, anti-collision) ==========
     uint32_t gapMs = 10 + (fastRandom() % 20);
     vTaskDelay(pdMS_TO_TICKS(gapMs));
 
-    // ========== 更新索引 ==========
+    // ========== Update Indices ==========
     s_groupCurrentIdx[targetGroupIdx]++;
     s_devicesBroadcastThisRound++;
 
-    // ========== 检测轮次是否完成 ==========
+    // ========== Check Round Completion ==========
     bool allDone = true;
     for (int i = 0; i < NUM_GROUPS; i++) {
         if (s_groupCurrentIdx[i] < s_categoryGroups[i].totalCount) {
@@ -887,39 +887,39 @@ static void performBroadcast() {
 
     if (allDone) {
         flashRoundComplete();
-        LOG("========== 第 %d 轮广播完成 ==========", s_roundCount);
-        LOG("本轮统计:");
-        LOG("  - 苹果设备: %d 个", s_categoryGroups[0].totalCount);
-        LOG("  - 安卓设备: %d 个", s_categoryGroups[1].totalCount);
-        LOG("  - 电脑设备: %d 个", s_categoryGroups[2].totalCount);
-        LOG("  - 其他设备: %d 个", s_categoryGroups[3].totalCount);
-        LOG("休息 %d 秒后开始下一轮...", ROUND_DELAY_MS / 1000);
+        LOG("========== Round %d Complete ==========", s_roundCount);
+        LOG("Round Statistics:");
+        LOG("  - Apple Devices: %d", s_categoryGroups[0].totalCount);
+        LOG("  - Android Devices: %d", s_categoryGroups[1].totalCount);
+        LOG("  - PC Devices: %d", s_categoryGroups[2].totalCount);
+        LOG("  - Other Devices: %d", s_categoryGroups[3].totalCount);
+        LOG("Resting %d seconds before next round...", ROUND_DELAY_MS / 1000);
         s_devicesBroadcastThisRound = 0;
         vTaskDelay(pdMS_TO_TICKS(ROUND_DELAY_MS));
     }
 }
 
-// ==================== setup 初始化（Arduino入口函数） ====================
-// 系统启动时执行一次，完成串口、LED、BLE、设备列表的初始化
+// ==================== setup Initialization (Arduino Entry Point) ====================
+// Runs once at boot to initialize Serial, LEDs, BLE, and the device list
 void setup() {
-  // 初始化串口日志（如果启用）
+  // Initialize serial logging (if enabled)
 #if ENABLE_LOG == 1
   Serial.begin(115200);
-  delay(100);  // 等待串口就绪
+  delay(100);  // Wait for serial ready
   LOG("========================================");
-  LOG("  EvilAppleJuice-ESP32 BLE 广播器");
-  LOG("  版本: 全协议支持版");
-  LOG("  日志: 已开启");
+  LOG("  EvilAppleJuice-ESP32 BLE Broadcaster");
+  LOG("  Version: Full Protocol Support");
+  LOG("  Logging: Enabled");
   LOG("========================================");
 #endif
 
-  // 初始化 LED 引脚（设置为输出模式，默认熄灭）
+  // Initialize LED pins (set to output mode, off by default)
   gpio_set_direction(LEFT_LED_GPIO,  GPIO_MODE_OUTPUT);
   gpio_set_direction(RIGHT_LED_GPIO, GPIO_MODE_OUTPUT);
   LED_OFF(LEFT_LED_GPIO);
   LED_OFF(RIGHT_LED_GPIO);
 
-  // LED 自检（闪烁一次表示系统启动）
+  // LED self-test (blink once to indicate startup)
 #if LED_ENABLE == 1
   LED_ON(LEFT_LED_GPIO);
   LED_ON(RIGHT_LED_GPIO);
@@ -928,14 +928,14 @@ void setup() {
   LED_OFF(RIGHT_LED_GPIO);
 #endif
 
-  // 初始化随机数种子（使用硬件随机数生成器，提高反侦测效果）
+  // Initialize PRNG seed (using hardware RNG to improve anti-detection)
   s_rngState = esp_random();
 
-  // 初始化 BLE 控制器（带重试机制）
-  LOG("正在初始化 BLE...");
+  // Initialize BLE controller (with retry mechanism)
+  LOG("Initializing BLE...");
   if (!initBLE()) {
-    // BLE 初始化失败，进入错误状态（LED 交替闪烁）
-    LOG("BLE 初始化失败!");
+    // BLE initialization failed, enter error state (LEDs blink alternately)
+    LOG("BLE initialization failed!");
     while (1) {
       LED_ON(LEFT_LED_GPIO);
       delay(100);
@@ -946,72 +946,72 @@ void setup() {
     }
   }
 
-  // BLE 初始化成功，加载设备列表
-  LOG("BLE 初始化成功!");
-  LOG("正在加载设备列表...");
+  // BLE initialized successfully, load device list
+  LOG("BLE initialized successfully!");
+  LOG("Loading device list...");
 
   initDeviceList();
-  s_isInitialized = true;  // 标记系统初始化完成
+  s_isInitialized = true;  // Mark system initialization complete
  
-// 必须在 BLEDevice 初始化之后调用
-  // ========== Fast Pair 标准 GATT 服务（完整 128-bit 特性） ==========
+// Must be called after BLEDevice initialization
+  // ========== Fast Pair Standard GATT Service (Full 128-bit Characteristics) ==========
   if (s_pServer) {
-      // 1. 创建 Fast Pair 主服务（使用规范 UUID）
+      // 1. Create Fast Pair primary service (using standard UUID)
       BLEService* pFpService = s_pServer->createService(BLEUUID("FE2C1233-8366-4814-8EB0-01DE32100BEA"));
       if (pFpService) {
-          // 特性1：Model ID（只读）
+          // Characteristic 1: Model ID (Read-only)
           BLECharacteristic* pModelChar = pFpService->createCharacteristic(
               BLEUUID("FE2C1233-8366-4814-8EB0-01DE32100BEA"),
               BLECharacteristic::PROPERTY_READ
           );
-          uint8_t modelId[3] = {0x8A, 0x8F, 0x23};  // 示例：WF-1000XM5，可后期动态
+          uint8_t modelId[3] = {0x8A, 0x8F, 0x23};  // Example: WF-1000XM5, can be dynamic later
           pModelChar->setValue(modelId, 3);
           
-          // 特性2：Key-based Pairing（可写 + 指示）—— 核心
+          // Characteristic 2: Key-based Pairing (Write + Indicate) -- Core
           BLECharacteristic* pKeyChar = pFpService->createCharacteristic(
               BLEUUID("FE2C1234-8366-4814-8EB0-01DE32100BEA"),
               BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_INDICATE
           );
-          // 即使不处理写回调，特性存在即可
+          // Even without a write callback, the characteristic just needs to exist
 
-          // 特性3：Passkey（可写）
+          // Characteristic 3: Passkey (Write)
           BLECharacteristic* pPasskeyChar = pFpService->createCharacteristic(
               BLEUUID("FE2C1235-8366-4814-8EB0-01DE32100BEA"),
               BLECharacteristic::PROPERTY_WRITE
           );
 
-          // 特性4：Account Key（可写）
+          // Characteristic 4: Account Key (Write)
           BLECharacteristic* pAccountKeyChar = pFpService->createCharacteristic(
               BLEUUID("FE2C1236-8366-4814-8EB0-01DE32100BEA"),
               BLECharacteristic::PROPERTY_WRITE
           );
 
           pFpService->start();
-          LOG("Fast Pair 标准 GATT 服务已创建");
+          LOG("Fast Pair standard GATT service created");
       } else {
-          LOG("警告：创建 Fast Pair 标准服务失败");
+          LOG("WARNING: Failed to create Fast Pair standard service");
       }
   } else {
-      LOG("错误：s_pServer 为空");
+      LOG("ERROR: s_pServer is null");
       while (1) delay(1000);
   }
   // ============================================================
-// 注意：千万不要在这里调用 pServer->getAdvertising()->start()，
-// 因为主循环的 performBroadcast() 会全权负责广播的开启和关闭。
+// Note: Never call pServer->getAdvertising()->start() here,
+// because performBroadcast() in the main loop manages starting and stopping advertising.
 // =====================================================
 
-  // 输出初始化完成日志和广播参数
-  LOG("系统初始化完成，开始广播...");
-  LOG("广播参数:");
-  LOG("  - 广播延时: %d-%d ms", BROADCAST_DELAY_MIN_MS, BROADCAST_DELAY_MAX_MS);
-  LOG("  - 轮间隔: %d 秒", ROUND_DELAY_MS / 1000);
-  LOG("  - 发射功率: 最大");
+  // Print initialization complete log and broadcast parameters
+  LOG("System initialization complete, starting broadcast...");
+  LOG("Broadcast parameters:");
+  LOG("  - Broadcast delay: %d-%d ms", BROADCAST_DELAY_MIN_MS, BROADCAST_DELAY_MAX_MS);
+  LOG("  - Round interval: %d s", ROUND_DELAY_MS / 1000);
+  LOG("  - TX power: Max");
   LOG("========================================");
 }
 
-// ==================== loop 主循环（Arduino主循环） ====================
-// 系统初始化完成后，不断调用此函数执行广播
-// 每次调用执行一个设备的广播，循环往复
+// ==================== loop Main Loop (Arduino Main Loop) ====================
+// After initialization, continuously calls this function to broadcast
+// Broadcasts one device per call in a loop
 void loop() {
   performBroadcast();
 }
