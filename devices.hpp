@@ -41,7 +41,7 @@ constexpr size_t APPLE_NOT_YOUR_DEVICE_LEN = 31;      // Not Your Device packet 
 constexpr size_t SAMSUNG_BUDS_PACKET_LEN = 30;        // Samsung Buds packet length
 constexpr size_t SAMSUNG_WATCH_PACKET_LEN = 15;       // Samsung Watch packet length
 constexpr size_t LOVESPOUSE_PACKET_LEN = 25;          // Lovespouse packet length (including payload prefix FF FF)
-constexpr size_t SWIFT_PAIR_PACKET_LEN = 15;          // Swift Pair maximum packet length
+constexpr size_t SWIFT_PAIR_PACKET_LEN = 26;          // Swift Pair maximum packet length (1 len + 2 company + 3 hdr + 20 name)
 
 // ==================== Apple BLE Device Struct ====================
 // Device definition for Apple Audio and Apple Setup protocols

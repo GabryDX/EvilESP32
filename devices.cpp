@@ -229,61 +229,6 @@ const FastPairDevice FAST_PAIR_DEVICES[] = {
   {"OPPO Enco Air3 Pro", {0x06, 0xC1, 0x97}},
   {"OnePlus Buds Z", {0xE0, 0x76, 0x34}},
 
-  // ===== Newly Added Fast Pair Devices (2025-2026 valid models) =====
-
-// ----- Sony New Releases -----
-{"Sony WH-1000XM6", {0xD4, 0x46, 0xA8}},          // Sony flagship over-ear[reference:4]
-{"Sony WF-C710N", {0x1F, 0xBB, 0x51}},            // Sony new ANC earbuds[reference:5]
-{"Sony WF-1000XM6", {0x8A, 0x8F, 0x24}},          // Sony new flagship ANC earbuds
-
-// ----- Beats Full Lineup (Android ecosystem friendly) -----
-{"Beats Solo Buds", {0x26, 0x20, 0x00}},          // Beats new release[reference:6]
-{"Beats Studio Buds+", {0x16, 0x20, 0x00}},       // Beats upgraded model[reference:7]
-{"Beats Solo 4", {0x25, 0x20, 0x00}},             // Beats Solo 4th gen[reference:8]
-{"Beats Studio Pro", {0x17, 0x20, 0x00}},         // Beats flagship model[reference:9]
-
-// ----- JBL New Releases -----
-{"JBL Tune Beam 2", {0x76, 0x98, 0xBA}},          // JBL Tune series new model
-{"JBL Tune Buds 2", {0x0F, 0x23, 0x2B}},          // JBL Buds upgraded model
-{"JBL Live Pro 3", {0x6C, 0x4D, 0xE6}},           // JBL Live series new model
-{"JBL Endurance Peak 4", {0xD9, 0x33, 0xA8}},     // JBL sports series
-
-// ----- soundcore (Anker) -----
-{"soundcore Liberty 4", {0x65, 0x87, 0xA9}},      // Anker flagship[reference:10]
-{"soundcore Sport X20", {0xCB, 0x52, 0x9E}},      // Anker sports model
-{"soundcore AeroFit", {0xDE, 0xDD, 0x70}},        // Anker open-ear headphones
-
-// ----- Jabra -----
-{"Jabra Elite 8 Active", {0xDA, 0x45, 0x78}},     // Jabra sports flagship[reference:11]
-{"Jabra Elite 10 Gen 2", {0xDA, 0xD3, 0xA7}},     // Jabra flagship upgrade
-{"Jabra Evolve2 85", {0xC7, 0x9B, 0x92}},         // Jabra business flagship
-
-// ----- Google / Pixel -----
-{"Pixel Buds Pro 2", {0x43, 0x65, 0x87}},         // Google Pixel Buds new release
-{"Pixel Tablet", {0x9A, 0xDB, 0x12}},             // Google Pixel Tablet
-
-// ----- Audio-Technica -----
-{"ATH-S220BT", {0xD7, 0x10, 0x30}},               // Audio-Technica new model[reference:12]
-{"ATH-TWX9", {0xCA, 0x70, 0x31}},                 // Audio-Technica flagship ANC earbuds
-
-// ----- Other Brands -----
-{"Nothing Ear (3)", {0xDE, 0xE8, 0xC1}},          // Nothing new release
-{"Nothing Ear Stick 2", {0xDE, 0xE8, 0xC2}},      // Nothing half-in-ear new release
-{"Marshall Motif II ANC", {0xD8, 0x05, 0x8D}},    // Marshall ANC model[reference:13]
-{"Marshall Major V", {0x05, 0x0F, 0x0D}},         // Marshall over-ear new release
-{"Oladance OWS Pro", {0x8E, 0x46, 0x67}},         // Oladance open-ear flagship
-{"Shure AONIC 50 Gen 2", {0x00, 0x5B, 0xC4}},     // Shure flagship over-ear
-{"Nokia Clarity Earbuds 2", {0x8B, 0xB0, 0xA1}},  // Nokia new release
-{"B&O Beoplay EX", {0xD6, 0xE8, 0x71}},           // B&O flagship TWS
-{"Bose QuietComfort Ultra", {0x5B, 0xAC, 0xD7}},  // Bose new model (replaceable if duplicate)
-
-// ----- Mainstream Chinese Brands -----
-{"Xiaomi Buds 5", {0xDE, 0xEA, 0x87}},            // Xiaomi Buds new release
-{"Xiaomi Redmi Buds 5", {0xC8, 0xC6, 0x42}},      // Redmi Buds new release
-{"realme Buds Air 6", {0x32, 0x54, 0x76}},        // realme new release
-{"OPPO Enco Free 4", {0x06, 0xC1, 0x98}},         // OPPO new release
-{"OnePlus Buds 3", {0xE0, 0x76, 0x35}},           // OnePlus new release
-{"Honor Choice Earbuds X", {0x61, 0x29, 0x08}},   // Honor new earbuds
 };
 const int NUM_FASTPAIR_DEVICES = sizeof(FAST_PAIR_DEVICES) / sizeof(FAST_PAIR_DEVICES[0]);
 
@@ -730,6 +675,8 @@ void generatePacket(const AppleDevice& device, uint8_t* buffer, size_t& outLengt
     buffer[10] = (0xAA ^ (s * 13)) & 0xFF;
     buffer[11] = 0x30 | ((s >> 2) & 0x0F);
     buffer[12] = 0x01 | ((s & 0x03) << 2);
+    buffer[13] = 0x00;
+    buffer[14] = 0x00;
     buffer[15] = (0x45 ^ (s * 17)) & 0xFF;
     buffer[16] = 0x12 | ((s >> 4) & 0x0F);
     buffer[17] = 0x12 ^ ((s * 23) & 0x0F);
@@ -784,7 +731,7 @@ void generatePacket(const AppleDevice& device, uint8_t* buffer, size_t& outLengt
 // Google Fast Pair protocol packet (7 bytes), used for Android quick pairing
 // Packet structure: Service Data AD Structure (UUID = 0xFE2C, data = 3-byte Model ID)
 void generateFastPairPacket(const FastPairDevice& device, uint8_t* buffer, size_t& outLength) {
-  buffer[0] = 0x05;                    // Length: 5 bytes of data (excluding length and type)
+  buffer[0] = 0x06;                    // Length: 6 bytes of data (1 type + 2 UUID + 3 modelId)
   buffer[1] = 0x16;                    // Type: Service Data - 16-bit UUID
   buffer[2] = FP_SERVICE_UUID_1;      // Fast Pair UUID low byte (0x2C)
   buffer[3] = FP_SERVICE_UUID_2;      // Fast Pair UUID high byte (0xFE)
@@ -861,6 +808,7 @@ void generateAppleIos17CrashPacket(const AppleIos17CrashDevice& device, uint8_t*
   buffer[14] = (uint8_t)esp_random();
   buffer[15] = (uint8_t)esp_random();
   buffer[16] = (uint8_t)esp_random();
+  buffer[17] = (uint8_t)esp_random();
 }
 
 // ==================== Apple Airtag Packet Generator ====================

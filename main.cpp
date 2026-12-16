@@ -15,11 +15,6 @@
 
 #include "devices.hpp"
 
-// GCC compiler optimization options
-#pragma GCC optimize ("O3")           // Highest optimization level to improve execution speed
-#pragma GCC optimize ("unroll-loops") // Loop unrolling to reduce branch jumps
-#pragma GCC optimize ("omit-frame-pointer") // Omit frame pointer to reduce stack operations
-
 // ==================== Logging Configuration ====================
 // Set to 1 to enable serial log output, set to 0 to disable logging and save Flash/RAM
 #define ENABLE_LOG 1
@@ -121,8 +116,8 @@ static int s_categoryStartIdx[DEVICE_CATEGORY_COUNT] = {0};  // Start index of e
 typedef struct {
   int startCategory;  // Start category index in this group
   int endCategory;    // End category index in this group
+  int startDeviceIdx; // Start index of this group's contiguous slice in s_deviceList
   int totalCount;     // Total device count in this group
-  int currentIdx;     // Current polling offset
   const char* name;   // Group name (for log output)
 } CategoryGroup;
 
@@ -134,12 +129,6 @@ static CategoryGroup s_categoryGroups[] = {
   {CATEGORY_OTHER_START, CATEGORY_OTHER_END, 0, 0, "Other Devices"}
 };
 static const int NUM_GROUPS = sizeof(s_categoryGroups) / sizeof(s_categoryGroups[0]);  // Number of groups (4)
-
-// ==================== Precomputed Device Mapping Table (O(1) Lookup) ====================
-// groupDeviceMap[groupIdx][offset] = deviceListIndex
-// Precomputes indices of devices in s_deviceList for each group
-// Eliminates runtime loop search in findNextDeviceInGroup, reducing complexity from O(n) to O(1)
-static int s_groupDeviceMap[NUM_GROUPS][MAX_DEVICES] = {{0}};
 
 // ==================== Unified Device Descriptor (Shared Across All Protocols) ====================
 // Uses __attribute__((packed, aligned(4))) to optimize memory layout and reduce cache line waste
@@ -191,15 +180,12 @@ static inline uint32_t fastRandom() {
   return xorshift32();
 }
 
-// Get random broadcast delay (microseconds)
+// Get random broadcast delay (milliseconds)
 // Generates a random delay in [BROADCAST_DELAY_MIN_MS, BROADCAST_DELAY_MAX_MS]
-// Each device uses an independent delay to avoid air collisions and create a Poisson distribution
-/*
-static inline uint32_t getRandomDelayUs() {
-  uint32_t ms = BROADCAST_DELAY_MIN_MS + (fastRandom() % (BROADCAST_DELAY_MAX_MS - BROADCAST_DELAY_MIN_MS + 1));
-  return ms * 1000UL;  // Convert to microseconds
+// Each device uses an independent delay to avoid air collisions
+static inline uint32_t getRandomDelayMs() {
+  return BROADCAST_DELAY_MIN_MS + (fastRandom() % (BROADCAST_DELAY_MAX_MS - BROADCAST_DELAY_MIN_MS + 1));
 }
-*/
 
 
 // ==================== Generate BLE-Compliant Static Random MAC (Diversified Prefixes) ====================
@@ -597,27 +583,17 @@ LOG("    [Other-Custom] Loaded %d devices", s_categoryCounts[DEVICE_OTHER_CUSTOM
   // Update total device count
   s_totalDevices = idx;
 
-  // Initialize group info (calculate total devices per group)
+  // Initialize group info (contiguous slice start index and total devices per group)
   for (int i = 0; i < NUM_GROUPS; i++) {
+    s_categoryGroups[i].startDeviceIdx = 0;
     s_categoryGroups[i].totalCount = 0;
+    bool foundStart = false;
     for (int c = s_categoryGroups[i].startCategory; c <= s_categoryGroups[i].endCategory; c++) {
-      s_categoryGroups[i].totalCount += s_categoryCounts[c];
-    }
-    s_categoryGroups[i].currentIdx = 0;  // Reset current polling offset
-  }
-
-  // ==================== Precomputed Device Mapping Table (O(1) Lookup) ====================
-  // Precompute device indices for each group and store in the mapping table
-  // Allows performBroadcast to get the index in s_deviceList directly via groupIdx and offset
-  for (int groupIdx = 0; groupIdx < NUM_GROUPS; groupIdx++) {
-    CategoryGroup& group = s_categoryGroups[groupIdx];
-    int mapOffset = 0;  // Offset of the current group in the mapping table
-    for (int c = group.startCategory; c <= group.endCategory; c++) {
-      int catCount = s_categoryCounts[c];
-      int catStart = s_categoryStartIdx[c];
-      for (int i = 0; i < catCount && mapOffset < MAX_DEVICES; i++) {
-        s_groupDeviceMap[groupIdx][mapOffset++] = catStart + i;
+      if (!foundStart && s_categoryCounts[c] > 0) {
+        s_categoryGroups[i].startDeviceIdx = s_categoryStartIdx[c];
+        foundStart = true;
       }
+      s_categoryGroups[i].totalCount += s_categoryCounts[c];
     }
   }
 
@@ -678,10 +654,10 @@ static void flashRoundComplete() {
   for (int i = 0; i < 2; i++) {
     LED_ON(LEFT_LED_GPIO);
     LED_OFF(RIGHT_LED_GPIO);
-    esp_rom_delay_us(30000);   // On for 30ms (using esp_rom_delay_us to avoid blocking scheduler)
+    vTaskDelay(pdMS_TO_TICKS(30));
     LED_OFF(LEFT_LED_GPIO);
     LED_ON(RIGHT_LED_GPIO);
-    esp_rom_delay_us(30000);   // On for 30ms
+    vTaskDelay(pdMS_TO_TICKS(30));
   }
   LED_OFF(LEFT_LED_GPIO);
   LED_OFF(RIGHT_LED_GPIO);
@@ -737,15 +713,14 @@ s_advertising = s_pServer->getAdvertising();// Get advertising controller
 #define ROUND_DELAY_MS 3000  // Rest time after each broadcast round (3 seconds)
 
 // ==================== Find Next Device Index in Group (O(1) Lookup) ====================
-// Directly retrieves device index from precomputed mapping table s_groupDeviceMap
-// O(1) time complexity, eliminating runtime loop search
+// Directly computes device index from the group's contiguous slice in s_deviceList
 // Return value: device index in s_deviceList, or -1 if this group is exhausted
 static inline int findNextDeviceInGroup(int groupIdx, int currentGroupIndex) {
-  CategoryGroup& group = s_categoryGroups[groupIdx];
+  const CategoryGroup& group = s_categoryGroups[groupIdx];
   if (currentGroupIndex >= group.totalCount) {
     return -1;  // This group has finished iterating
   }
-  return s_groupDeviceMap[groupIdx][currentGroupIndex];  // Direct table lookup
+  return group.startDeviceIdx + currentGroupIndex;
 }
 
 // ==================== Execute Single Broadcast (Core Polling Logic) ====================
@@ -753,7 +728,6 @@ static inline int findNextDeviceInGroup(int groupIdx, int currentGroupIndex) {
 // Uses round-robin rotation for true interleaved polling (Apple -> Android -> PC -> Other -> Apple -> Android...)
 // When one group has more devices than others, extra rotations distribute them evenly
 static esp_bd_addr_t s_adv_addr;
-static bool s_addr_initialized = false;
 // ==================== Execute Single Broadcast (Core Polling Logic) ====================
 
 static void performBroadcast() {
@@ -829,14 +803,17 @@ static void performBroadcast() {
     setOptimalPduType(s_advertising, desc.pduType);
     s_advertising->setAdvertisementData(ad);
 
+    // ========== LED Indication ==========
+    setLedState(desc.category);
+
     // ========== Broadcast Execution Strategy (Each branch manages start/stop independently) ==========
     if (isLovespouse) {
         // High-frequency burst: 10x 30ms, 5ms gap, ~350ms total
         for (int i = 0; i < 10; i++) {
             s_advertising->start();
-            esp_rom_delay_us(30000);
+            vTaskDelay(pdMS_TO_TICKS(30));
             s_advertising->stop();
-            esp_rom_delay_us(5000);
+            vTaskDelay(pdMS_TO_TICKS(5));
         }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -851,9 +828,9 @@ static void performBroadcast() {
         // Short burst 3x, 280ms total
         for (int i = 0; i < 3; i++) {
             s_advertising->start();
-            esp_rom_delay_us(80000);
+            vTaskDelay(pdMS_TO_TICKS(80));
             s_advertising->stop();
-            esp_rom_delay_us(20000);
+            vTaskDelay(pdMS_TO_TICKS(20));
         }
     }
     else {
@@ -863,14 +840,13 @@ static void performBroadcast() {
         s_advertising->stop();
     }
 
-    // ========== LED Indication (Disabled) ==========
-    setLedState(desc.category);
+#if LED_ENABLE == 1
     LED_OFF(LEFT_LED_GPIO);
     LED_OFF(RIGHT_LED_GPIO);
+#endif
 
-    // ========== Random Inter-Device Gap (10~30ms, anti-collision) ==========
-    uint32_t gapMs = 10 + (fastRandom() % 20);
-    vTaskDelay(pdMS_TO_TICKS(gapMs));
+    // ========== Random Inter-Device Delay ==========
+    vTaskDelay(pdMS_TO_TICKS(getRandomDelayMs()));
 
     // ========== Update Indices ==========
     s_groupCurrentIdx[targetGroupIdx]++;
@@ -928,8 +904,9 @@ void setup() {
   LED_OFF(RIGHT_LED_GPIO);
 #endif
 
-  // Initialize PRNG seed (using hardware RNG to improve anti-detection)
+  // Initialize PRNG seed (using hardware RNG, guard against 0 for Xorshift32)
   s_rngState = esp_random();
+  if (s_rngState == 0) s_rngState = 1;
 
   // Initialize BLE controller (with retry mechanism)
   LOG("Initializing BLE...");
